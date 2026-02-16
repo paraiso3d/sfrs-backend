@@ -186,7 +186,6 @@ class PrincipalController extends Controller
             }
 
             $user->is_approved = true;
-            $user->approved_at = now();
             $user->save();
 
             // Log the approval
