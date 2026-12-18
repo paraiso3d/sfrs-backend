@@ -866,17 +866,10 @@ class FileRepositoryController extends Controller
                 ], 404);
             }
 
-            $filePath = public_path($file->file_path);
-
-            // Delete the file from public folder
-            if (file_exists($filePath)) {
-                unlink($filePath);
-            }
-
             ActivityLog::record('delete_file', $file);
 
-            // Delete the file record from DB
-            $file->delete();
+            // Delete the stored file and its record for good
+            $file->deletePermanently();
 
             return response()->json([
                 'isSuccess' => true,
@@ -909,36 +902,10 @@ class FileRepositoryController extends Controller
                 ], 404);
             }
 
-            // Recursive function to delete folder contents
-            $deleteFolderRecursively = function ($folder) use (&$deleteFolderRecursively) {
-                // Delete child folders
-                foreach ($folder->children as $child) {
-                    $deleteFolderRecursively($child);
-                }
-
-                // Delete files in this folder
-                foreach ($folder->files as $file) {
-                    $filePath = public_path($file->file_path);
-                    if (file_exists($filePath)) {
-                        unlink($filePath);
-                    }
-                    $file->delete();
-                }
-
-                // Delete folder from public folder
-                if ($folder->path && file_exists(public_path($folder->path))) {
-                    rmdir($folder->path);
-                }
-
-                // Delete folder from DB
-                $folder->delete();
-            };
-
             ActivityLog::record('delete_folder', $folder);
 
-            // Load children and files before deleting
-            $folder->load(['children', 'files']);
-            $deleteFolderRecursively($folder);
+            // Delete the folder, every folder under it and all their stored files for good
+            $folder->deleteTreePermanently();
 
             return response()->json([
                 'isSuccess' => true,
