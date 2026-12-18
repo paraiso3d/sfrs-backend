@@ -46,6 +46,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::get('storage/usage', [FileRepositoryController::class, 'getStorageUsage']);
     Route::post('/create/folders', [FileRepositoryController::class, 'createFolder']);
     Route::post('/file/upload', [FileRepositoryController::class, 'uploadFile']);
+    Route::post('file/upload/{uploadId}/cancel', [FileRepositoryController::class, 'cancelUpload']);
     Route::post('update/folders/{folderId}', [FileRepositoryController::class, 'updateFolder']);
     Route::post('update/files/{fileId}', [FileRepositoryController::class, 'updateFile']);
     Route::delete('folders/{folderId}', [FileRepositoryController::class, 'deleteFolder']);

@@ -6,6 +6,7 @@ use App\Models\File;
 use App\Models\Folder;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Exception;
@@ -455,9 +456,17 @@ class FileRepositoryController extends Controller
             $validated = $request->validate([
                 'folder_id' => 'nullable|exists:folders,id',
                 'file' => 'required|file|max:10240', // 10MB limit
+                // Optional id the frontend makes per upload, so it can cancel it
+                'upload_id' => ['nullable', 'string', 'max:100', 'regex:/^[A-Za-z0-9_\-]+$/'],
             ]);
 
             $file = $request->file('file');
+            $uploadId = $validated['upload_id'] ?? null;
+
+            // Cancelled before the file finished arriving: save nothing
+            if ($uploadId && $this->uploadWasCancelled($user->id, $uploadId)) {
+                return $this->uploadCancelledResponse($uploadId);
+            }
 
             // Always sanitize user name
             $safeUserName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $user->full_name);
@@ -522,12 +531,25 @@ class FileRepositoryController extends Controller
                 ], 422);
             }
 
+            if ($uploadId) {
+                // Remember which file this upload made, so a late cancel can remove it
+                Cache::put($this->uploadFileKey($user->id, $uploadId), $newFile->id, now()->addMinutes(self::UPLOAD_CANCEL_MINUTES));
+
+                // Cancelled while the file was being saved: remove it again
+                if ($this->uploadWasCancelled($user->id, $uploadId)) {
+                    $newFile->deletePermanently();
+                    Cache::forget($this->uploadFileKey($user->id, $uploadId));
+                    return $this->uploadCancelledResponse($uploadId);
+                }
+            }
+
             // Add public asset URL for frontend
             $newFile->file_url = asset('storage/' . $newFile->file_path);
 
             return response()->json([
                 'isSuccess' => true,
                 'message' => 'File uploaded successfully.',
+                'upload_id' => $uploadId,
                 'data' => $newFile,
                 'storage' => $user->storageUsage(),
             ]);
@@ -538,6 +560,85 @@ class FileRepositoryController extends Controller
                 'message' => 'File upload failed.',
             ], 500);
         }
+    }
+
+    /**
+     * ✋ Cancel an upload by the upload_id the frontend sent with it.
+     * Stops it from being saved, or permanently deletes it if it was already saved.
+     */
+    public function cancelUpload($uploadId)
+    {
+        try {
+            $user = auth()->user();
+
+            if (!preg_match('/^[A-Za-z0-9_\-]{1,100}$/', $uploadId)) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Invalid upload id.',
+                ], 422);
+            }
+
+            // Flag first, so an upload still being saved sees it and removes itself
+            Cache::put($this->uploadCancelKey($user->id, $uploadId), true, now()->addMinutes(self::UPLOAD_CANCEL_MINUTES));
+
+            $deletedFileId = null;
+            $fileId = Cache::get($this->uploadFileKey($user->id, $uploadId));
+
+            if ($fileId) {
+                $file = File::where('id', $fileId)->where('user_id', $user->id)->first();
+                if ($file) {
+                    $file->deletePermanently();
+                    $deletedFileId = (int) $fileId;
+                }
+                Cache::forget($this->uploadFileKey($user->id, $uploadId));
+            }
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => $deletedFileId
+                    ? 'Upload cancelled. The file that was already saved has been deleted.'
+                    : 'Upload cancelled.',
+                'data' => [
+                    'upload_id' => $uploadId,
+                    'deleted_file_id' => $deletedFileId,
+                ],
+                'storage' => $user->storageUsage(),
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error cancelling upload: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to cancel upload.',
+            ], 500);
+        }
+    }
+
+    /** Minutes an upload can still be cancelled after it was sent. */
+    private const UPLOAD_CANCEL_MINUTES = 10;
+
+    private function uploadCancelKey($userId, $uploadId)
+    {
+        return "upload_cancel:{$userId}:{$uploadId}";
+    }
+
+    private function uploadFileKey($userId, $uploadId)
+    {
+        return "upload_file:{$userId}:{$uploadId}";
+    }
+
+    private function uploadWasCancelled($userId, $uploadId)
+    {
+        return (bool) Cache::get($this->uploadCancelKey($userId, $uploadId));
+    }
+
+    private function uploadCancelledResponse($uploadId)
+    {
+        return response()->json([
+            'isSuccess' => false,
+            'cancelled' => true,
+            'message' => 'Upload was cancelled.',
+            'upload_id' => $uploadId,
+        ], 409);
     }
 
     /**
