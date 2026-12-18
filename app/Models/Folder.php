@@ -42,6 +42,49 @@ class Folder extends Model
         return $this->hasMany(File::class);
     }
 
+    public function shares()
+    {
+        return $this->hasMany(FileShare::class);
+    }
+
+    /**
+     * What $user may do with this folder and everything in it: owner, editor, viewer, or null.
+     * A share on this folder or any folder above it counts. Archived folders are for the owner only.
+     * With $principalFallback false, the Principal's view-all access is left out, and an archived
+     * folder on the way up returns false so callers can tell "archived" from "not shared".
+     */
+    public function permissionFor(User $user, bool $principalFallback = true)
+    {
+        if ((int) $this->user_id === (int) $user->id) {
+            return FileShare::OWNER;
+        }
+
+        $permission = null;
+        $folder = $this;
+        $seen = [];
+
+        while ($folder && !in_array($folder->id, $seen, true)) {
+            $seen[] = $folder->id;
+
+            if ($folder->is_archived) {
+                return $principalFallback ? null : false;
+            }
+
+            $share = FileShare::where('folder_id', $folder->id)
+                ->where('shared_with_id', $user->id)
+                ->value('permission');
+            $permission = FileShare::stronger($permission, $share);
+
+            $folder = $folder->parent_id ? Folder::find($folder->parent_id) : null;
+        }
+
+        if ($permission === null && $principalFallback && $user->isPrincipal()) {
+            $permission = FileShare::VIEWER;
+        }
+
+        return $permission;
+    }
+
     public function scopeActive($query)
     {
         return $query->where('is_archived', false);

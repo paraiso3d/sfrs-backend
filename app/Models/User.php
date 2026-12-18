@@ -36,6 +36,11 @@ class User extends Authenticatable
         return $this->hasMany(File::class);
     }
 
+    public function isPrincipal(): bool
+    {
+        return strcasecmp((string) $this->role, 'Principal') === 0;
+    }
+
     /**
      * Storage limit for this user, in bytes.
      */

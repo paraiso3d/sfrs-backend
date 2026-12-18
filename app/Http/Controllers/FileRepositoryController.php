@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\File;
+use App\Models\FileShare;
 use App\Models\Folder;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -410,6 +411,16 @@ class FileRepositoryController extends Controller
                 'parent_id' => 'nullable|exists:folders,id',
             ]);
 
+            if (!empty($validated['parent_id'])) {
+                $parent = Folder::find($validated['parent_id']);
+                if (!$parent || (int) $parent->user_id !== (int) $user->id) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'You can only create folders inside your own folders.',
+                    ], 403);
+                }
+            }
+
             // Create folder in database
             $folder = Folder::create([
                 'user_id' => $user->id,
@@ -468,14 +479,13 @@ class FileRepositoryController extends Controller
                 return $this->uploadCancelledResponse($uploadId);
             }
 
-            // Always sanitize user name
-            $safeUserName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $user->full_name);
-            $folderPath = 'user_' . $safeUserName; // default to user's root folder
+            // The file belongs to whoever owns the folder: the uploader, or the folder's
+            // owner when an editor uploads into a folder shared with them.
+            $owner = $user;
+            $folder = null;
 
             if (!empty($validated['folder_id'])) {
-                $folder = Folder::where('id', $validated['folder_id'])
-                    ->where('user_id', $user->id)
-                    ->first();
+                $folder = Folder::find($validated['folder_id']);
 
                 if ($folder && $folder->is_archived) {
                     return response()->json([
@@ -484,21 +494,37 @@ class FileRepositoryController extends Controller
                     ], 422);
                 }
 
-                if ($folder) {
-                    // Make sure we include the subfolder name
-                    $safeFolderName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $folder->folder_name);
-                    $folderPath = ($folder->path ?? $folderPath) . '/' . $safeFolderName;
+                if (!$folder || !FileShare::allows($folder->permissionFor($user), FileShare::EDITOR)) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'You do not have permission to upload to this folder.',
+                    ], 403);
                 }
+
+                if ((int) $folder->user_id !== (int) $user->id) {
+                    $owner = User::find($folder->user_id);
+                }
+            }
+
+            // Always sanitize user name
+            $safeUserName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $owner->full_name);
+            $folderPath = 'user_' . $safeUserName; // default to the owner's root folder
+
+            if ($folder) {
+                // Make sure we include the subfolder name
+                $safeFolderName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $folder->folder_name);
+                $folderPath = ($folder->path ?? $folderPath) . '/' . $safeFolderName;
             }
 
             $fileSize = (int) $file->getSize();
 
             // Check the quota and save inside one transaction. Locking the user row
             // stops two uploads at the same time from both passing the check.
-            $newFile = DB::transaction(function () use ($user, $file, $fileSize, $folderPath, $validated) {
-                User::whereKey($user->id)->lockForUpdate()->first();
+            // The file counts against the owner's storage.
+            $newFile = DB::transaction(function () use ($user, $owner, $file, $fileSize, $folderPath, $validated) {
+                User::whereKey($owner->id)->lockForUpdate()->first();
 
-                if ($user->storageUsedBytes() + $fileSize > $user->storageLimitBytes()) {
+                if ($owner->storageUsedBytes() + $fileSize > $owner->storageLimitBytes()) {
                     return null;
                 }
 
@@ -510,7 +536,8 @@ class FileRepositoryController extends Controller
 
                 // Save file info in DB
                 return File::create([
-                    'user_id' => $user->id,
+                    'user_id' => $owner->id,
+                    'uploaded_by' => $user->id,
                     'folder_id' => $validated['folder_id'] ?? null,
                     'file_name' => $file->getClientOriginalName(),
                     'file_path' => $filePath,
@@ -521,11 +548,12 @@ class FileRepositoryController extends Controller
             });
 
             if (!$newFile) {
-                $storage = $user->storageUsage();
+                $storage = $owner->storageUsage();
+                $whose = (int) $owner->id === (int) $user->id ? 'You have ' : 'The folder owner has ';
                 return response()->json([
                     'isSuccess' => false,
-                    'message' => 'Storage limit reached. You have ' . $storage['remaining_readable']
-                        . ' left of your ' . $storage['limit_readable'] . ' limit, and this file is '
+                    'message' => 'Storage limit reached. ' . $whose . $storage['remaining_readable']
+                        . ' left of the ' . $storage['limit_readable'] . ' limit, and this file is '
                         . User::formatBytes($fileSize) . '.',
                     'storage' => $storage,
                 ], 422);
@@ -562,84 +590,88 @@ class FileRepositoryController extends Controller
         }
     }
 
-    /**
-     * ✋ Cancel an upload by the upload_id the frontend sent with it.
-     * Stops it from being saved, or permanently deletes it if it was already saved.
-     */
-    public function cancelUpload($uploadId)
-    {
-        try {
-            $user = auth()->user();
+        /**
+         * ✋ Cancel an upload by the upload_id the frontend sent with it.
+         * Stops it from being saved, or permanently deletes it if it was already saved.
+         */
+        public function cancelUpload($uploadId)
+        {
+            try {
+                $user = auth()->user();
 
-            if (!preg_match('/^[A-Za-z0-9_\-]{1,100}$/', $uploadId)) {
+                if (!preg_match('/^[A-Za-z0-9_\-]{1,100}$/', $uploadId)) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'Invalid upload id.',
+                    ], 422);
+                }
+
+                // Flag first, so an upload still being saved sees it and removes itself
+                Cache::put($this->uploadCancelKey($user->id, $uploadId), true, now()->addMinutes(self::UPLOAD_CANCEL_MINUTES));
+
+                $deletedFileId = null;
+                $fileId = Cache::get($this->uploadFileKey($user->id, $uploadId));
+
+                if ($fileId) {
+                    $file = File::where('id', $fileId)
+                        ->where(function ($q) use ($user) {
+                            $q->where('user_id', $user->id)->orWhere('uploaded_by', $user->id);
+                        })
+                        ->first();
+                    if ($file) {
+                        $file->deletePermanently();
+                        $deletedFileId = (int) $fileId;
+                    }
+                    Cache::forget($this->uploadFileKey($user->id, $uploadId));
+                }
+
+                return response()->json([
+                    'isSuccess' => true,
+                    'message' => $deletedFileId
+                        ? 'Upload cancelled. The file that was already saved has been deleted.'
+                        : 'Upload cancelled.',
+                    'data' => [
+                        'upload_id' => $uploadId,
+                        'deleted_file_id' => $deletedFileId,
+                    ],
+                    'storage' => $user->storageUsage(),
+                ]);
+            } catch (Exception $e) {
+                Log::error('Error cancelling upload: ' . $e->getMessage());
                 return response()->json([
                     'isSuccess' => false,
-                    'message' => 'Invalid upload id.',
-                ], 422);
+                    'message' => 'Failed to cancel upload.',
+                ], 500);
             }
+        }
 
-            // Flag first, so an upload still being saved sees it and removes itself
-            Cache::put($this->uploadCancelKey($user->id, $uploadId), true, now()->addMinutes(self::UPLOAD_CANCEL_MINUTES));
+        /** Minutes an upload can still be cancelled after it was sent. */
+        private const UPLOAD_CANCEL_MINUTES = 10;
 
-            $deletedFileId = null;
-            $fileId = Cache::get($this->uploadFileKey($user->id, $uploadId));
+        private function uploadCancelKey($userId, $uploadId)
+        {
+            return "upload_cancel:{$userId}:{$uploadId}";
+        }
 
-            if ($fileId) {
-                $file = File::where('id', $fileId)->where('user_id', $user->id)->first();
-                if ($file) {
-                    $file->deletePermanently();
-                    $deletedFileId = (int) $fileId;
-                }
-                Cache::forget($this->uploadFileKey($user->id, $uploadId));
-            }
+        private function uploadFileKey($userId, $uploadId)
+        {
+            return "upload_file:{$userId}:{$uploadId}";
+        }
 
-            return response()->json([
-                'isSuccess' => true,
-                'message' => $deletedFileId
-                    ? 'Upload cancelled. The file that was already saved has been deleted.'
-                    : 'Upload cancelled.',
-                'data' => [
-                    'upload_id' => $uploadId,
-                    'deleted_file_id' => $deletedFileId,
-                ],
-                'storage' => $user->storageUsage(),
-            ]);
-        } catch (Exception $e) {
-            Log::error('Error cancelling upload: ' . $e->getMessage());
+        private function uploadWasCancelled($userId, $uploadId)
+        {
+            return (bool) Cache::get($this->uploadCancelKey($userId, $uploadId));
+        }
+
+        private function uploadCancelledResponse($uploadId)
+        {
             return response()->json([
                 'isSuccess' => false,
-                'message' => 'Failed to cancel upload.',
-            ], 500);
+                'cancelled' => true,
+                'message' => 'Upload was cancelled.',
+                'upload_id' => $uploadId,
+            ], 409);
         }
-    }
-
-    /** Minutes an upload can still be cancelled after it was sent. */
-    private const UPLOAD_CANCEL_MINUTES = 10;
-
-    private function uploadCancelKey($userId, $uploadId)
-    {
-        return "upload_cancel:{$userId}:{$uploadId}";
-    }
-
-    private function uploadFileKey($userId, $uploadId)
-    {
-        return "upload_file:{$userId}:{$uploadId}";
-    }
-
-    private function uploadWasCancelled($userId, $uploadId)
-    {
-        return (bool) Cache::get($this->uploadCancelKey($userId, $uploadId));
-    }
-
-    private function uploadCancelledResponse($uploadId)
-    {
-        return response()->json([
-            'isSuccess' => false,
-            'cancelled' => true,
-            'message' => 'Upload was cancelled.',
-            'upload_id' => $uploadId,
-        ], 409);
-    }
 
     /**
      * 🗑 Delete a file
@@ -751,24 +783,30 @@ class FileRepositoryController extends Controller
         try {
             $user = auth()->user();
 
-            $file = File::where('id', $fileId)
-                ->where('user_id', $user->id)
-                ->first();
+            $file = File::find($fileId);
+            $permission = $file ? $file->permissionFor($user) : null;
 
-            if (!$file) {
+            if (!$file || $permission === null) {
                 return response()->json([
                     'isSuccess' => false,
                     'message' => 'File not found or you do not have permission.',
                 ], 404);
             }
 
+            if (!FileShare::allows($permission, FileShare::EDITOR)) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'You can only view this file. Ask the owner for editor access to rename it.',
+                ], 403);
+            }
+
             $validated = $request->validate([
                 'file_name' => 'required|string|max:255',
             ]);
 
-            $oldFilePath = storage_path('app/public/' . $file->file_path);
-            $directory = dirname($oldFilePath);
-            $extension = pathinfo($oldFilePath, PATHINFO_EXTENSION);
+            $disk = Storage::disk('public');
+            $directory = dirname($file->file_path);
+            $extension = pathinfo($file->file_path, PATHINFO_EXTENSION);
 
             // Generate safe new file name
             $safeFileName = preg_replace('/[^a-zA-Z0-9_\-\.]/', '_', $validated['file_name']);
@@ -776,15 +814,19 @@ class FileRepositoryController extends Controller
                 $safeFileName .= '.' . $extension;
             }
 
-            $newFilePath = $directory . '/' . $safeFileName;
+            // Path relative to storage/app/public
+            $relativePath = ($directory === '.' ? '' : $directory . '/') . $safeFileName;
 
-            // Rename the file
-            if (file_exists($oldFilePath)) {
-                rename($oldFilePath, $newFilePath);
+            // Rename the stored file (never over another file)
+            if ($relativePath !== $file->file_path && $disk->exists($file->file_path)) {
+                if ($disk->exists($relativePath)) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'A file with that name already exists in this folder.',
+                    ], 422);
+                }
+                $disk->move($file->file_path, $relativePath);
             }
-
-            // Save relative path (from storage/app/public)
-            $relativePath = str_replace(storage_path('app/public/') . '', '', $newFilePath);
 
             $file->update([
                 'file_name' => $validated['file_name'],
@@ -816,15 +858,36 @@ class FileRepositoryController extends Controller
         try {
             $user = auth()->user();
 
-            $folder = Folder::where('id', $folderId)
-                ->where('user_id', $user->id)
-                ->first();
+            $folder = Folder::find($folderId);
+            $permission = $folder ? $folder->permissionFor($user) : null;
 
-            if (!$folder) {
+            if (!$folder || $permission === null) {
                 return response()->json([
                     'isSuccess' => false,
                     'message' => 'Folder not found or you do not have permission.',
                 ], 404);
+            }
+
+            // Editors of a shared folder can rename it, but not move it
+            if ($permission === FileShare::EDITOR) {
+                $validated = $request->validate([
+                    'folder_name' => 'required|string|max:255',
+                ]);
+
+                $folder->update(['folder_name' => $validated['folder_name']]);
+
+                return response()->json([
+                    'isSuccess' => true,
+                    'message' => 'Folder renamed successfully.',
+                    'data' => $folder,
+                ]);
+            }
+
+            if ($permission !== FileShare::OWNER) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'You can only view this folder. Ask the owner for editor access to rename it.',
+                ], 403);
             }
 
             $validated = $request->validate([
@@ -890,14 +953,10 @@ class FileRepositoryController extends Controller
     /**
      * 👀 View file in browser (inline)
      */
-    public function viewFile($fileId)
+    public function viewFile(Request $request, $fileId)
     {
         try {
-
-
-            $file = File::where('id', $fileId)
-
-                ->first();
+            $file = File::find($fileId);
 
             if (!$file) {
                 return response()->json([
@@ -906,7 +965,11 @@ class FileRepositoryController extends Controller
                 ], 404);
             }
 
-            $filePath = storage_path('app/public/' . $file->file_path);
+            if ($denied = $this->fileAccessDenied($request, $file)) {
+                return $denied;
+            }
+
+            $filePath = Storage::disk('public')->path($file->file_path);
 
             if (!file_exists($filePath)) {
                 return response()->json([
@@ -938,13 +1001,23 @@ class FileRepositoryController extends Controller
     /**
      * ⬇ Download a file
      */
-    public function downloadFile($fileId)
+    public function downloadFile(Request $request, $fileId)
     {
         try {
-            $file = File::findOrFail($fileId);
+            $file = File::find($fileId);
 
-            // Use Storage path correctly
-            $filePath = storage_path('app/public/' . $file->file_path);
+            if (!$file) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File not found or you do not have permission.',
+                ], 404);
+            }
+
+            if ($denied = $this->fileAccessDenied($request, $file)) {
+                return $denied;
+            }
+
+            $filePath = Storage::disk('public')->path($file->file_path);
 
             if (!file_exists($filePath)) {
                 return response()->json([
@@ -962,5 +1035,34 @@ class FileRepositoryController extends Controller
                 'message' => 'Failed to download file.',
             ], 500);
         }
+    }
+
+    /**
+     * Preview and download need a valid signed link (preview_url / download_url),
+     * or a Bearer token for a user who can see the file. Returns an error response, or null if allowed.
+     */
+    private function fileAccessDenied(Request $request, File $file)
+    {
+        if ($request->hasValidSignature()) {
+            return null;
+        }
+
+        $user = auth('sanctum')->user();
+
+        if (!$user) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Login required, or the link has expired. Reload the page to get a fresh link.',
+            ], 401);
+        }
+
+        if ($file->permissionFor($user) === null) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'File not found or you do not have permission.',
+            ], 404);
+        }
+
+        return null;
     }
 }

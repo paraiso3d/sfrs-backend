@@ -1,0 +1,6 @@
+# The app folder itself is reachable from the web on this host, so keep Laravel's
+# private folders closed. Logs and cache/session files must never be downloadable.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^storage/(logs|framework)(/|$) - [F,L]
+</IfModule>

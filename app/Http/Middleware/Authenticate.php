@@ -14,8 +14,8 @@ class Authenticate extends Middleware
      */
     protected function redirectTo($request)
     {
-        if (! $request->expectsJson()) {
-            return route('login');
-        }
+        // API only: there is no login page to send people to. A missing or bad token
+        // gets a 401 JSON reply from App\Exceptions\Handler::unauthenticated().
+        return null;
     }
 }

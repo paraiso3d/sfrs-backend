@@ -7,6 +7,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\FileRepositoryController;
 use App\Http\Controllers\PrincipalController;
+use App\Http\Controllers\ShareController;
 
 /*
 |--------------------------------------------------------------------------
@@ -58,9 +59,20 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::post('files/{fileId}/restore', [FileRepositoryController::class, 'restoreFile']);
     Route::post('folders/{folderId}/archive', [FileRepositoryController::class, 'archiveFolder']);
     Route::post('folders/{folderId}/restore', [FileRepositoryController::class, 'restoreFolder']);
+
+    // Sharing (viewer / editor)
+    Route::post('files/{fileId}/share', [ShareController::class, 'shareFile']);
+    Route::post('folders/{folderId}/share', [ShareController::class, 'shareFolder']);
+    Route::get('files/{fileId}/shares', [ShareController::class, 'getFileShares']);
+    Route::get('folders/{folderId}/shares', [ShareController::class, 'getFolderShares']);
+    Route::post('update/shares/{shareId}', [ShareController::class, 'updateShare']);
+    Route::delete('shares/{shareId}', [ShareController::class, 'removeShare']);
+    Route::get('shared-with-me', [ShareController::class, 'getSharedWithMe']);
+    Route::get('shared/folders/{folderId}', [ShareController::class, 'getSharedFolder']);
 });
-Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile']);
-Route::get('preview/files/{fileId}', [FileRepositoryController::class, 'viewFile']);
+// Need a Bearer token with access to the file, or a signed link (preview_url / download_url)
+Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile'])->name('files.download');
+Route::get('preview/files/{fileId}', [FileRepositoryController::class, 'viewFile'])->name('files.preview');
 
 //Principal
 Route::middleware(['auth:sanctum'])->group(function () {
