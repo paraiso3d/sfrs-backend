@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\File;
 use App\Models\Folder;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
@@ -26,25 +27,33 @@ class FileRepositoryController extends Controller
                 ], 401);
             }
 
+            // Archived items are listed by GET /archive, not here
+            $activeFiles = function ($query) {
+                $query->where('is_archived', false);
+            };
+
             // Fetch all folders that belong to the user (root level)
             $folders = Folder::where('user_id', $user->id)
                 ->whereNull('parent_id')
+                ->where('is_archived', false)
                 ->with([
-                    'children' => function ($query) {
-                        $query->with([
-                            'files',
-                            'children' => function ($subQuery) {
-                                $subQuery->with('files'); // recursion level 2
+                    'children' => function ($query) use ($activeFiles) {
+                        $query->where('is_archived', false)->with([
+                            'files' => $activeFiles,
+                            'children' => function ($subQuery) use ($activeFiles) {
+                                $subQuery->where('is_archived', false)
+                                    ->with(['files' => $activeFiles]); // recursion level 2
                             },
                         ]);
                     },
-                    'files'
+                    'files' => $activeFiles,
                 ])
                 ->get();
 
             // ✅ Fetch root files (those not inside any folder)
             $rootFiles = File::where('user_id', $user->id)
                 ->whereNull('folder_id')
+                ->where('is_archived', false)
                 ->get();
 
             $userFolderPrefix = 'user_' . str_replace(' ', '_', $user->first_name . '_' . $user->last_name) . '/';
@@ -85,6 +94,7 @@ class FileRepositoryController extends Controller
                 'data' => [
                     'folders' => $folders,
                     'files' => $rootFiles,
+                    'storage' => $user->storageUsage(),
                 ],
             ]);
         } catch (\Exception $e) {
@@ -101,6 +111,290 @@ class FileRepositoryController extends Controller
 
 
 
+
+    /**
+     * Storage used by the logged-in user against their limit
+     */
+    public function getStorageUsage()
+    {
+        try {
+            $user = auth()->user();
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Storage usage loaded successfully.',
+                'data' => $user->storageUsage(),
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error fetching storage usage: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to load storage usage.',
+            ], 500);
+        }
+    }
+
+    /**
+     * 🗄 List the logged-in user's archived files and folders
+     */
+    public function getArchive()
+    {
+        try {
+            $user = auth()->user();
+
+            // Show only top-level archived items: a file or folder inside an archived
+            // folder comes back when that folder is restored.
+            $folders = Folder::where('user_id', $user->id)
+                ->archived()
+                ->where(function ($q) {
+                    $q->whereNull('parent_id')
+                        ->orWhereHas('parent', function ($p) {
+                            $p->where('is_archived', false);
+                        })
+                        ->orWhereDoesntHave('parent');
+                })
+                ->orderByDesc('archived_at')
+                ->get();
+
+            $files = File::where('user_id', $user->id)
+                ->archived()
+                ->where(function ($q) {
+                    $q->whereNull('folder_id')
+                        ->orWhereHas('folder', function ($f) {
+                            $f->where('is_archived', false);
+                        })
+                        ->orWhereDoesntHave('folder');
+                })
+                ->orderByDesc('archived_at')
+                ->get();
+
+            $folders->each(function ($folder) {
+                $this->addArchiveInfo($folder);
+            });
+            $files->each(function ($file) {
+                $this->addArchiveInfo($file);
+                $file->file_url = asset('storage/' . $file->file_path);
+            });
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Archive loaded successfully.',
+                'data' => [
+                    'retention_days' => File::retentionDays(),
+                    'folders' => $folders,
+                    'files' => $files,
+                ],
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error fetching archive: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to load archive.',
+            ], 500);
+        }
+    }
+
+    /**
+     * 🗄 Archive a file (restorable for 30 days)
+     */
+    public function archiveFile($fileId)
+    {
+        try {
+            $user = auth()->user();
+
+            $file = File::where('id', $fileId)->where('user_id', $user->id)->first();
+
+            if (!$file) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File not found or you do not have permission.',
+                ], 404);
+            }
+
+            if ($file->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File is already archived.',
+                ], 422);
+            }
+
+            $file->update(['is_archived' => true, 'archived_at' => now()]);
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'File archived. You can restore it within ' . File::retentionDays() . ' days.',
+                'data' => $this->addArchiveInfo($file),
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error archiving file: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to archive file.',
+            ], 500);
+        }
+    }
+
+    /**
+     * ♻️ Restore an archived file
+     */
+    public function restoreFile($fileId)
+    {
+        try {
+            $user = auth()->user();
+
+            $file = File::where('id', $fileId)->where('user_id', $user->id)->first();
+
+            if (!$file) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File not found or you do not have permission.',
+                ], 404);
+            }
+
+            if (!$file->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File is not archived.',
+                ], 422);
+            }
+
+            if (File::restoreWindowPassed($file->archived_at)) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'The ' . File::retentionDays() . '-day restore period for this file has ended.',
+                ], 410);
+            }
+
+            $values = ['is_archived' => false, 'archived_at' => null];
+
+            // If its folder is still archived (or gone), restore the file to the top level.
+            if ($file->folder_id) {
+                $folder = Folder::find($file->folder_id);
+                if (!$folder || $folder->is_archived) {
+                    $values['folder_id'] = null;
+                }
+            }
+
+            $file->update($values);
+            $file->file_url = asset('storage/' . $file->file_path);
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'File restored successfully.',
+                'data' => $file,
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error restoring file: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to restore file.',
+            ], 500);
+        }
+    }
+
+    /**
+     * 🗄 Archive a folder with everything inside it (restorable for 30 days)
+     */
+    public function archiveFolder($folderId)
+    {
+        try {
+            $user = auth()->user();
+
+            $folder = Folder::where('id', $folderId)->where('user_id', $user->id)->first();
+
+            if (!$folder) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Folder not found or you do not have permission.',
+                ], 404);
+            }
+
+            if ($folder->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Folder is already archived.',
+                ], 422);
+            }
+
+            DB::transaction(function () use ($folder) {
+                $folder->archiveTree();
+            });
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Folder archived. You can restore it within ' . File::retentionDays() . ' days.',
+                'data' => $this->addArchiveInfo($folder),
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error archiving folder: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to archive folder.',
+            ], 500);
+        }
+    }
+
+    /**
+     * ♻️ Restore an archived folder with everything archived along with it
+     */
+    public function restoreFolder($folderId)
+    {
+        try {
+            $user = auth()->user();
+
+            $folder = Folder::where('id', $folderId)->where('user_id', $user->id)->first();
+
+            if (!$folder) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Folder not found or you do not have permission.',
+                ], 404);
+            }
+
+            if (!$folder->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Folder is not archived.',
+                ], 422);
+            }
+
+            if (File::restoreWindowPassed($folder->archived_at)) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'The ' . File::retentionDays() . '-day restore period for this folder has ended.',
+                ], 410);
+            }
+
+            DB::transaction(function () use ($folder) {
+                $folder->restoreTree();
+            });
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Folder restored successfully.',
+                'data' => $folder,
+            ]);
+        } catch (Exception $e) {
+            Log::error('Error restoring folder: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to restore folder.',
+            ], 500);
+        }
+    }
+
+    /**
+     * Add restore deadline fields to an archived file or folder.
+     */
+    private function addArchiveInfo($item)
+    {
+        $deadline = File::restoreDeadline($item->archived_at);
+
+        $item->restore_until = $deadline ? $deadline->toIso8601String() : null;
+        $item->days_left = $deadline ? max(0, (int) ceil(now()->diffInSeconds($deadline, false) / 86400)) : null;
+
+        return $item;
+    }
 
     /**
      *  Create a new folder
@@ -174,6 +468,13 @@ class FileRepositoryController extends Controller
                     ->where('user_id', $user->id)
                     ->first();
 
+                if ($folder && $folder->is_archived) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'This folder is archived. Restore it before uploading files to it.',
+                    ], 422);
+                }
+
                 if ($folder) {
                     // Make sure we include the subfolder name
                     $safeFolderName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $folder->folder_name);
@@ -181,30 +482,54 @@ class FileRepositoryController extends Controller
                 }
             }
 
-            // Ensure the folder exists in storage
-            Storage::disk('public')->makeDirectory($folderPath);
+            $fileSize = (int) $file->getSize();
 
-            // Store the file inside the correct folder
-            $filePath = $file->store($folderPath, 'public');
+            // Check the quota and save inside one transaction. Locking the user row
+            // stops two uploads at the same time from both passing the check.
+            $newFile = DB::transaction(function () use ($user, $file, $fileSize, $folderPath, $validated) {
+                User::whereKey($user->id)->lockForUpdate()->first();
 
-            // Save file info in DB
-            $newFile = File::create([
-                'user_id' => $user->id,
-                'folder_id' => $validated['folder_id'] ?? null,
-                'file_name' => $file->getClientOriginalName(),
-                'file_path' => $filePath,
-                'file_type' => $file->getClientMimeType(),
-                'file_size' => $file->getSize(),
-                'is_archived' => false,
-            ]);
+                if ($user->storageUsedBytes() + $fileSize > $user->storageLimitBytes()) {
+                    return null;
+                }
+
+                // Ensure the folder exists in storage
+                Storage::disk('public')->makeDirectory($folderPath);
+
+                // Store the file inside the correct folder
+                $filePath = $file->store($folderPath, 'public');
+
+                // Save file info in DB
+                return File::create([
+                    'user_id' => $user->id,
+                    'folder_id' => $validated['folder_id'] ?? null,
+                    'file_name' => $file->getClientOriginalName(),
+                    'file_path' => $filePath,
+                    'file_type' => $file->getClientMimeType(),
+                    'file_size' => $fileSize,
+                    'is_archived' => false,
+                ]);
+            });
+
+            if (!$newFile) {
+                $storage = $user->storageUsage();
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Storage limit reached. You have ' . $storage['remaining_readable']
+                        . ' left of your ' . $storage['limit_readable'] . ' limit, and this file is '
+                        . User::formatBytes($fileSize) . '.',
+                    'storage' => $storage,
+                ], 422);
+            }
 
             // Add public asset URL for frontend
-            $newFile->file_url = asset('storage/' . $filePath);
+            $newFile->file_url = asset('storage/' . $newFile->file_path);
 
             return response()->json([
                 'isSuccess' => true,
                 'message' => 'File uploaded successfully.',
                 'data' => $newFile,
+                'storage' => $user->storageUsage(),
             ]);
         } catch (Exception $e) {
             Log::error('Error uploading file: ' . $e->getMessage());

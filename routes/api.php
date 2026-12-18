@@ -43,12 +43,20 @@ Route::controller(UserController::class)->group(function () {
 Route::middleware(['auth:sanctum'])->group(function () {
     Route::get('repository/{userId}', [FileRepositoryController::class, 'getRepository']);
     Route::get('my-repository', [FileRepositoryController::class, 'getMyRepository']);
+    Route::get('storage/usage', [FileRepositoryController::class, 'getStorageUsage']);
     Route::post('/create/folders', [FileRepositoryController::class, 'createFolder']);
     Route::post('/file/upload', [FileRepositoryController::class, 'uploadFile']);
     Route::post('update/folders/{folderId}', [FileRepositoryController::class, 'updateFolder']);
     Route::post('update/files/{fileId}', [FileRepositoryController::class, 'updateFile']);
     Route::delete('folders/{folderId}', [FileRepositoryController::class, 'deleteFolder']);
     Route::delete('files/{fileId}', [FileRepositoryController::class, 'deleteFile']);
+
+    // Archive (restorable for 30 days, then purged by archive:purge)
+    Route::get('archive', [FileRepositoryController::class, 'getArchive']);
+    Route::post('files/{fileId}/archive', [FileRepositoryController::class, 'archiveFile']);
+    Route::post('files/{fileId}/restore', [FileRepositoryController::class, 'restoreFile']);
+    Route::post('folders/{folderId}/archive', [FileRepositoryController::class, 'archiveFolder']);
+    Route::post('folders/{folderId}/restore', [FileRepositoryController::class, 'restoreFolder']);
 });
 Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile']);
 Route::get('preview/files/{fileId}', [FileRepositoryController::class, 'viewFile']);

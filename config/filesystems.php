@@ -17,6 +17,30 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Per-User Storage Limit
+    |--------------------------------------------------------------------------
+    |
+    | Maximum total size (in GB) of files each user may store. Archived files
+    | still count until they are permanently deleted.
+    |
+    */
+
+    'user_storage_limit_gb' => (float) env('USER_STORAGE_LIMIT_GB', 5),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Archive Retention
+    |--------------------------------------------------------------------------
+    |
+    | Days an archived file or folder can be restored before the daily
+    | archive:purge command deletes it permanently.
+    |
+    */
+
+    'archive_retention_days' => (int) env('ARCHIVE_RETENTION_DAYS', 30),
+
+    /*
+    |--------------------------------------------------------------------------
     | Filesystem Disks
     |--------------------------------------------------------------------------
     |

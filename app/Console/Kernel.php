@@ -15,7 +15,8 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule)
     {
-        // $schedule->command('inspire')->hourly();
+        // Permanently delete archived files/folders once their 30-day restore period ends
+        $schedule->command('archive:purge')->daily()->withoutOverlapping();
     }
 
     /**
