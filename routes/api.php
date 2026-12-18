@@ -50,6 +50,8 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::post('file/upload/{uploadId}/cancel', [FileRepositoryController::class, 'cancelUpload']);
     Route::post('update/folders/{folderId}', [FileRepositoryController::class, 'updateFolder']);
     Route::post('update/files/{fileId}', [FileRepositoryController::class, 'updateFile']);
+    Route::post('files/{fileId}/move', [FileRepositoryController::class, 'moveFile']);
+    Route::post('folders/{folderId}/move', [FileRepositoryController::class, 'moveFolder']);
     Route::delete('folders/{folderId}', [FileRepositoryController::class, 'deleteFolder']);
     Route::delete('files/{fileId}', [FileRepositoryController::class, 'deleteFile']);
 

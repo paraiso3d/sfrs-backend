@@ -674,6 +674,161 @@ class FileRepositoryController extends Controller
         }
 
     /**
+     * 📦 Move a file into another of your folders (folder_id empty = top level). Owner only.
+     */
+    public function moveFile(Request $request, $fileId)
+    {
+        try {
+            $user = auth()->user();
+            $validated = $request->validate([
+                'folder_id' => 'nullable|integer',
+            ]);
+            $targetId = $validated['folder_id'] ?? null;
+
+            $file = File::find($fileId);
+            if (!$file || (int) $file->user_id !== (int) $user->id) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'File not found or you do not have permission.',
+                ], 404);
+            }
+
+            if ($file->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'This file is archived. Restore it before moving it.',
+                ], 422);
+            }
+
+            if ($targetId) {
+                $target = Folder::find($targetId);
+                if (!$target || (int) $target->user_id !== (int) $user->id) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'Destination folder not found or you do not have permission.',
+                    ], 404);
+                }
+                if ($target->is_archived) {
+                    return response()->json([
+                        'isSuccess' => false,
+                        'message' => 'The destination folder is archived. Restore it first.',
+                    ], 422);
+                }
+            }
+
+            // Only the folder changes; the stored file stays where it is on disk
+            $file->update(['folder_id' => $targetId]);
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'File moved successfully.',
+                'data' => $file,
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Please check your inputs.',
+                'errors' => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            Log::error('Error moving file: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to move file.',
+            ], 500);
+        }
+    }
+
+    /**
+     * 📦 Move a folder (with everything in it) into another of your folders
+     * (parent_id empty = top level). Owner only.
+     */
+    public function moveFolder(Request $request, $folderId)
+    {
+        try {
+            $user = auth()->user();
+            $validated = $request->validate([
+                'parent_id' => 'nullable|integer',
+            ]);
+            $parentId = $validated['parent_id'] ?? null;
+
+            $folder = Folder::find($folderId);
+            if (!$folder || (int) $folder->user_id !== (int) $user->id) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'Folder not found or you do not have permission.',
+                ], 404);
+            }
+
+            if ($folder->is_archived) {
+                return response()->json([
+                    'isSuccess' => false,
+                    'message' => 'This folder is archived. Restore it before moving it.',
+                ], 422);
+            }
+
+            if ($error = $this->folderMoveError($folder, $parentId, $user)) {
+                return $error;
+            }
+
+            $folder->update(['parent_id' => $parentId]);
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Folder moved successfully.',
+                'data' => $folder,
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Please check your inputs.',
+                'errors' => $e->errors(),
+            ], 422);
+        } catch (Exception $e) {
+            Log::error('Error moving folder: ' . $e->getMessage());
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to move folder.',
+            ], 500);
+        }
+    }
+
+    /**
+     * Why $folder cannot move under $parentId (an error response), or null if it can.
+     */
+    private function folderMoveError(Folder $folder, $parentId, $user)
+    {
+        if (!$parentId) {
+            return null; // top level is always fine
+        }
+
+        $ownTree = array_map('intval', $folder->treeIds());
+        if (in_array((int) $parentId, $ownTree, true)) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'You cannot move a folder into itself or one of its subfolders.',
+            ], 422);
+        }
+
+        $parent = Folder::find($parentId);
+        if (!$parent || (int) $parent->user_id !== (int) $user->id) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Destination folder not found or you do not have permission.',
+            ], 404);
+        }
+
+        if ($parent->is_archived) {
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'The destination folder is archived. Restore it first.',
+            ], 422);
+        }
+
+        return null;
+    }
+
+    /**
      * 🗑 Delete a file
      */
     public function deleteFile($fileId)
@@ -895,6 +1050,12 @@ class FileRepositoryController extends Controller
                 'parent_id' => 'nullable|exists:folders,id',
             ]);
 
+            // Keep the folder where it is unless parent_id is sent; a move gets the same checks as folders/{id}/move
+            $parentId = $request->has('parent_id') ? ($validated['parent_id'] ?? null) : $folder->parent_id;
+            if ((int) $parentId !== (int) $folder->parent_id && ($error = $this->folderMoveError($folder, $parentId, $user))) {
+                return $error;
+            }
+
             // Determine prefix path
             $safeUserName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $user->full_name);
             $userFolderPrefix = 'user_' . $safeUserName;
@@ -931,7 +1092,7 @@ class FileRepositoryController extends Controller
             // Save relative path
             $folder->update([
                 'folder_name' => $validated['folder_name'],
-                'parent_id' => $validated['parent_id'] ?? null,
+                'parent_id' => $parentId,
                 'path' => $newFolderPath,
             ]);
 
