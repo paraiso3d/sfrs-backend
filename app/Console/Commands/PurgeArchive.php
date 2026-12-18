@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\ActivityLog;
 use App\Models\File;
 use App\Models\Folder;
 use Illuminate\Console\Command;
@@ -41,6 +42,7 @@ class PurgeArchive extends Command
         foreach ($folders as $folder) {
             try {
                 if (Folder::whereKey($folder->id)->exists()) {
+                    ActivityLog::record('purge', $folder, ['days' => $days], null);
                     $folder->deleteTreePermanently();
                 }
             } catch (\Throwable $e) {
@@ -52,6 +54,7 @@ class PurgeArchive extends Command
         foreach ($files as $file) {
             try {
                 if (File::whereKey($file->id)->exists()) {
+                    ActivityLog::record('purge', $file, ['days' => $days], null);
                     $file->deletePermanently();
                 }
             } catch (\Throwable $e) {

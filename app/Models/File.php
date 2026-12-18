@@ -76,7 +76,10 @@ class File extends Model
     public function getDownloadUrlAttribute()
     {
         return $this->id
-            ? URL::temporarySignedRoute('files.download', now()->addMinutes(self::SIGNED_URL_MINUTES), ['fileId' => $this->id])
+            ? URL::temporarySignedRoute('files.download', now()->addMinutes(self::SIGNED_URL_MINUTES), array_filter([
+                'fileId' => $this->id,
+                'by' => auth()->id(), // so the activity log knows who downloaded
+            ]))
             : null;
     }
 

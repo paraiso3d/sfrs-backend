@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Models\File;
 use App\Models\FileShare;
 use App\Models\Folder;
@@ -62,6 +63,12 @@ class ShareController extends Controller
             }
 
             $share->update(['permission' => $validated['permission']]);
+            if ($item = ($share->file ?: $share->folder)) {
+                ActivityLog::record('update_share', $item, [
+                    'email' => optional($share->sharedWith)->email,
+                    'permission' => $share->permission,
+                ]);
+            }
 
             return response()->json([
                 'isSuccess' => true,
@@ -87,6 +94,13 @@ class ShareController extends Controller
 
             if (!$share || !in_array((int) $user->id, [(int) $share->owner_id, (int) $share->shared_with_id], true)) {
                 return $this->notFound('Share not found or you do not have permission.');
+            }
+
+            if ($item = ($share->file ?: $share->folder)) {
+                $leaving = (int) $user->id === (int) $share->shared_with_id && (int) $user->id !== (int) $share->owner_id;
+                ActivityLog::record($leaving ? 'leave_share' : 'remove_share', $item, [
+                    'email' => optional($share->sharedWith)->email,
+                ]);
             }
 
             $share->delete();
@@ -222,6 +236,11 @@ class ShareController extends Controller
                 [$type . '_id' => $item->id, 'shared_with_id' => $target->id],
                 ['owner_id' => $user->id, 'permission' => $validated['permission']]
             );
+
+            ActivityLog::record($share->wasRecentlyCreated ? 'share' : 'update_share', $item, [
+                'email' => $target->email,
+                'permission' => $validated['permission'],
+            ]);
 
             return response()->json([
                 'isSuccess' => true,

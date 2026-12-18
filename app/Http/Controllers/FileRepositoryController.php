@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Models\File;
 use App\Models\FileShare;
 use App\Models\Folder;
@@ -221,6 +222,7 @@ class FileRepositoryController extends Controller
             }
 
             $file->update(['is_archived' => true, 'archived_at' => now()]);
+            ActivityLog::record('archive_file', $file);
 
             return response()->json([
                 'isSuccess' => true,
@@ -278,6 +280,7 @@ class FileRepositoryController extends Controller
             }
 
             $file->update($values);
+            ActivityLog::record('restore_file', $file);
             $file->file_url = asset('storage/' . $file->file_path);
 
             return response()->json([
@@ -321,6 +324,7 @@ class FileRepositoryController extends Controller
             DB::transaction(function () use ($folder) {
                 $folder->archiveTree();
             });
+            ActivityLog::record('archive_folder', $folder);
 
             return response()->json([
                 'isSuccess' => true,
@@ -370,6 +374,7 @@ class FileRepositoryController extends Controller
             DB::transaction(function () use ($folder) {
                 $folder->restoreTree();
             });
+            ActivityLog::record('restore_folder', $folder);
 
             return response()->json([
                 'isSuccess' => true,
@@ -439,6 +444,7 @@ class FileRepositoryController extends Controller
             Storage::disk('public')->makeDirectory($path);
 
             $folder->update(['path' => $path]);
+            ActivityLog::record('create_folder', $folder);
 
             return response()->json([
                 'isSuccess' => true,
@@ -571,6 +577,8 @@ class FileRepositoryController extends Controller
                 }
             }
 
+            ActivityLog::record('upload', $newFile, $folder ? ['to' => $folder->folder_name] : []);
+
             // Add public asset URL for frontend
             $newFile->file_url = asset('storage/' . $newFile->file_path);
 
@@ -619,6 +627,7 @@ class FileRepositoryController extends Controller
                         })
                         ->first();
                     if ($file) {
+                        ActivityLog::record('cancel_upload', $file);
                         $file->deletePermanently();
                         $deletedFileId = (int) $fileId;
                     }
@@ -717,7 +726,12 @@ class FileRepositoryController extends Controller
             }
 
             // Only the folder changes; the stored file stays where it is on disk
+            $fromFolderId = $file->folder_id;
             $file->update(['folder_id' => $targetId]);
+            ActivityLog::record('move_file', $file, [
+                'from' => $this->folderLabel($fromFolderId),
+                'to' => $this->folderLabel($targetId),
+            ]);
 
             return response()->json([
                 'isSuccess' => true,
@@ -771,7 +785,12 @@ class FileRepositoryController extends Controller
                 return $error;
             }
 
+            $fromParentId = $folder->parent_id;
             $folder->update(['parent_id' => $parentId]);
+            ActivityLog::record('move_folder', $folder, [
+                'from' => $this->folderLabel($fromParentId),
+                'to' => $this->folderLabel($parentId),
+            ]);
 
             return response()->json([
                 'isSuccess' => true,
@@ -854,6 +873,8 @@ class FileRepositoryController extends Controller
                 unlink($filePath);
             }
 
+            ActivityLog::record('delete_file', $file);
+
             // Delete the file record from DB
             $file->delete();
 
@@ -912,6 +933,8 @@ class FileRepositoryController extends Controller
                 // Delete folder from DB
                 $folder->delete();
             };
+
+            ActivityLog::record('delete_folder', $folder);
 
             // Load children and files before deleting
             $folder->load(['children', 'files']);
@@ -983,10 +1006,14 @@ class FileRepositoryController extends Controller
                 $disk->move($file->file_path, $relativePath);
             }
 
+            $oldName = $file->file_name;
             $file->update([
                 'file_name' => $validated['file_name'],
                 'file_path' => $relativePath,
             ]);
+            if ($oldName !== $file->file_name) {
+                ActivityLog::record('rename_file', $file, ['from' => $oldName]);
+            }
 
             // Add file URL for frontend
             $file->file_url = asset('storage/' . $file->file_path);
@@ -1029,7 +1056,11 @@ class FileRepositoryController extends Controller
                     'folder_name' => 'required|string|max:255',
                 ]);
 
+                $oldName = $folder->folder_name;
                 $folder->update(['folder_name' => $validated['folder_name']]);
+                if ($oldName !== $folder->folder_name) {
+                    ActivityLog::record('rename_folder', $folder, ['from' => $oldName]);
+                }
 
                 return response()->json([
                     'isSuccess' => true,
@@ -1089,12 +1120,25 @@ class FileRepositoryController extends Controller
             }
 
 
+            $oldName = $folder->folder_name;
+            $oldParentId = $folder->parent_id;
+
             // Save relative path
             $folder->update([
                 'folder_name' => $validated['folder_name'],
                 'parent_id' => $parentId,
                 'path' => $newFolderPath,
             ]);
+
+            if ($oldName !== $folder->folder_name) {
+                ActivityLog::record('rename_folder', $folder, ['from' => $oldName]);
+            }
+            if ((int) $oldParentId !== (int) $folder->parent_id) {
+                ActivityLog::record('move_folder', $folder, [
+                    'from' => $this->folderLabel($oldParentId),
+                    'to' => $this->folderLabel($folder->parent_id),
+                ]);
+            }
 
             return response()->json([
                 'isSuccess' => true,
@@ -1187,6 +1231,13 @@ class FileRepositoryController extends Controller
                 ], 404);
             }
 
+            // Who downloaded: the token's user, or the user the signed link was made for
+            $actor = auth('sanctum')->user();
+            if (!$actor && $request->hasValidSignature() && $request->query('by')) {
+                $actor = User::find($request->query('by'));
+            }
+            ActivityLog::record('download', $file, [], $actor);
+
             // Serve file
             return response()->download($filePath, $file->file_name);
         } catch (Exception $e) {
@@ -1202,6 +1253,14 @@ class FileRepositoryController extends Controller
      * Preview and download need a valid signed link (preview_url / download_url),
      * or a Bearer token for a user who can see the file. Returns an error response, or null if allowed.
      */
+    private function folderLabel($folderId)
+    {
+        if (!$folderId) {
+            return 'top level';
+        }
+        return optional(Folder::find($folderId))->folder_name ?? 'a deleted folder';
+    }
+
     private function fileAccessDenied(Request $request, File $file)
     {
         if ($request->hasValidSignature()) {

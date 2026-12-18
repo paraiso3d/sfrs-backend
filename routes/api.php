@@ -9,6 +9,7 @@ use App\Http\Controllers\FileRepositoryController;
 use App\Http\Controllers\PrincipalController;
 use App\Http\Controllers\ShareController;
 use App\Http\Controllers\FavoriteController;
+use App\Http\Controllers\ActivityLogController;
 
 /*
 |--------------------------------------------------------------------------
@@ -79,6 +80,11 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::delete('files/{fileId}/favorite', [FavoriteController::class, 'removeFileFavorite']);
     Route::post('folders/{folderId}/favorite', [FavoriteController::class, 'addFolderFavorite']);
     Route::delete('folders/{folderId}/favorite', [FavoriteController::class, 'removeFolderFavorite']);
+
+    // Activity logs
+    Route::get('activity-logs', [ActivityLogController::class, 'getActivityLogs']);
+    Route::get('files/{fileId}/activity', [ActivityLogController::class, 'getFileActivity']);
+    Route::get('folders/{folderId}/activity', [ActivityLogController::class, 'getFolderActivity']);
 });
 // Need a Bearer token with access to the file, or a signed link (preview_url / download_url)
 Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile'])->name('files.download');
