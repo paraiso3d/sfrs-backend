@@ -30,7 +30,7 @@ class File extends Model
     /** Minutes a signed preview/download link keeps working. */
     public const SIGNED_URL_MINUTES = 60;
 
-    protected $appends = ['preview_url', 'download_url'];
+    protected $appends = ['preview_url', 'download_url', 'is_favorite'];
 
     public function user()
     {
@@ -45,6 +45,19 @@ class File extends Model
     public function shares()
     {
         return $this->hasMany(FileShare::class);
+    }
+
+    public function favorites()
+    {
+        return $this->hasMany(Favorite::class);
+    }
+
+    /**
+     * Whether the logged-in user starred this file.
+     */
+    public function getIsFavoriteAttribute()
+    {
+        return Favorite::isStarred('file', $this->id);
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\FileRepositoryController;
 use App\Http\Controllers\PrincipalController;
 use App\Http\Controllers\ShareController;
+use App\Http\Controllers\FavoriteController;
 
 /*
 |--------------------------------------------------------------------------
@@ -71,6 +72,13 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::delete('shares/{shareId}', [ShareController::class, 'removeShare']);
     Route::get('shared-with-me', [ShareController::class, 'getSharedWithMe']);
     Route::get('shared/folders/{folderId}', [ShareController::class, 'getSharedFolder']);
+
+    // Favorites
+    Route::get('favorites', [FavoriteController::class, 'getFavorites']);
+    Route::post('files/{fileId}/favorite', [FavoriteController::class, 'addFileFavorite']);
+    Route::delete('files/{fileId}/favorite', [FavoriteController::class, 'removeFileFavorite']);
+    Route::post('folders/{folderId}/favorite', [FavoriteController::class, 'addFolderFavorite']);
+    Route::delete('folders/{folderId}/favorite', [FavoriteController::class, 'removeFolderFavorite']);
 });
 // Need a Bearer token with access to the file, or a signed link (preview_url / download_url)
 Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile'])->name('files.download');

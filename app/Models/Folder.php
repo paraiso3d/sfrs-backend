@@ -22,6 +22,8 @@ class Folder extends Model
         'archived_at' => 'datetime',
     ];
 
+    protected $appends = ['is_favorite'];
+
     public function user()
     {
         return $this->belongsTo(User::class);
@@ -40,6 +42,19 @@ class Folder extends Model
     public function files()
     {
         return $this->hasMany(File::class);
+    }
+
+    public function favorites()
+    {
+        return $this->hasMany(Favorite::class);
+    }
+
+    /**
+     * Whether the logged-in user starred this folder.
+     */
+    public function getIsFavoriteAttribute()
+    {
+        return Favorite::isStarred('folder', $this->id);
     }
 
     public function shares()
