@@ -174,6 +174,67 @@ class UserController extends Controller
     }
 
     /**
+     * 🗄️ Archived users (Principal only). Optional ?search= on name or email.
+     * archived_at / archived_by come from the activity log (null for users archived before it existed).
+     */
+    public function getArchivedUsers(Request $request)
+    {
+        try {
+            $query = User::where('is_archived', true);
+
+            if ($request->filled('search')) {
+                $term = '%' . $request->query('search') . '%';
+                $query->where(function ($q) use ($term) {
+                    $q->where('full_name', 'like', $term)->orWhere('email', 'like', $term);
+                });
+            }
+
+            $users = $query->orderBy('full_name')->get();
+
+            $archiveLogs = ActivityLog::with('user:id,full_name')
+                ->where('action', 'archive_user')
+                ->whereIn('owner_id', $users->pluck('id'))
+                ->orderByDesc('id')
+                ->get()
+                ->unique('owner_id')
+                ->keyBy('owner_id');
+
+            $data = $users->map(function (User $user) use ($archiveLogs) {
+                $log = $archiveLogs->get($user->id);
+
+                return [
+                    'id' => $user->id,
+                    'full_name' => $user->full_name,
+                    'email' => $user->email,
+                    'role' => $user->role,
+                    'is_active' => (bool) $user->is_active,
+                    'is_approved' => (bool) $user->is_approved,
+                    'archived_at' => $log ? optional($log->created_at)->toIso8601String() : null,
+                    'archived_by' => $log && $log->user ? [
+                        'id' => $log->user->id,
+                        'full_name' => $log->user->full_name,
+                    ] : null,
+                    'created_at' => optional($user->created_at)->toIso8601String(),
+                ];
+            })->values();
+
+            return response()->json([
+                'isSuccess' => true,
+                'message' => 'Archived users loaded successfully.',
+                'data' => $data,
+                'total' => $data->count(),
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Error loading archived users: ' . $e->getMessage());
+
+            return response()->json([
+                'isSuccess' => false,
+                'message' => 'Failed to load archived users.',
+            ], 500);
+        }
+    }
+
+    /**
      * 🔑 Principal resets a user's password in the dashboard (no email).
      * Returns a new temporary password ONCE: show it to the Principal to pass on.
      * The user is signed out everywhere and must pick their own password at next login.

@@ -30,6 +30,7 @@ POST /create/users                                  createUser             Princ
 POST /updat/users/{id}                              updateUser             Principal only
 POST /users/{id}/archive                            archiveUser            Principal only
 POST /users/{id}/reset-password                     resetPassword          Principal only  (NEW)
+GET  /archived-users                                getArchivedUsers       Principal only  (NEW)
 
 PRINCIPAL  (PrincipalController)                    — Principal only (was open to any login)
 GET  /all-repositories    GET /pending-users    POST /approve-user/{id}
@@ -42,6 +43,7 @@ POST /update/profile        full_name (optional), email (optional)        role c
 POST /profile/password      current_password, password, password_confirmation   (min 8, must differ)
 POST /users/{id}/reset-password   (none)          returns temporary_password ONCE
 POST /updat/users/{id}      full_name, email, role, password + password_confirmation  (all optional)
+GET  /archived-users        ?search=  (optional, name or email)
 ```
 
 ## Login change
@@ -78,6 +80,29 @@ After that it is `false`.
 The password is 10 characters, letters and digits, without look-alikes (0/O, 1/l/I).
 
 If the Principal types a password for someone in `POST /updat/users/{id}` instead, it counts as temporary too: the user is signed out and must change it at next login.
+
+## Archived users
+
+`GET /archived-users` (Principal only) — `GET /users` only returns active users; this is the other half.
+```json
+{
+  "isSuccess": true,
+  "message": "Archived users loaded successfully.",
+  "data": [
+    {
+      "id": 9, "full_name": "Uma Teacher", "email": "uma@example.com", "role": "Teacher",
+      "is_active": true, "is_approved": true,
+      "archived_at": "2026-12-22T02:10:00+00:00",
+      "archived_by": { "id": 1, "full_name": "Pat Principal" },
+      "created_at": "2026-11-02T08:00:00+00:00"
+    }
+  ],
+  "total": 1
+}
+```
+- Sorted by name. `?search=uma` matches name or email.
+- `archived_at` / `archived_by` are `null` for users archived before activity logs existed (19 Dec 2026).
+- Archived users cannot log in ("Account has been archived. Please contact admin.").
 
 ## My profile
 
@@ -127,6 +152,7 @@ export const getProfile     = ()     => api.get(`/profile`);
 export const updateProfile  = (data) => api.post(`/update/profile`, data);          // { full_name, email }
 export const changePassword = (data) => api.post(`/profile/password`, data);        // { current_password, password, password_confirmation }
 export const resetPassword  = (userId) => api.post(`/users/${userId}/reset-password`);
+export const getArchivedUsers = (search) => api.get(`/archived-users`, { params: { search } });
 
 // after login
 if (res.data.user.must_change_password) navigate("/set-new-password");

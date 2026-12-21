@@ -46,6 +46,7 @@ Route::controller(UserController::class)->middleware(['auth:sanctum'])->group(fu
     Route::get('users/{id}', 'getUserById');
 });
 Route::controller(UserController::class)->middleware(['auth:sanctum', 'principal'])->group(function () {
+    Route::get('archived-users', 'getArchivedUsers');
     Route::post('create/users', 'createUser');
     Route::post('updat/users/{id}', 'updateUser');
     Route::post('users/{id}/archive', 'archiveUser');
