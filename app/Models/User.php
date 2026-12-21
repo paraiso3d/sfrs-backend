@@ -21,7 +21,12 @@ class User extends Authenticatable
         'password',
         'is_active',
         'is_archived',
-        'is_approved'
+        'is_approved',
+        'must_change_password',
+    ];
+
+    protected $casts = [
+        'must_change_password' => 'boolean',
     ];
 
     /**

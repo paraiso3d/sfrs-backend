@@ -10,6 +10,7 @@ use App\Http\Controllers\PrincipalController;
 use App\Http\Controllers\ShareController;
 use App\Http\Controllers\FavoriteController;
 use App\Http\Controllers\ActivityLogController;
+use App\Http\Controllers\ProfileController;
 
 /*
 |--------------------------------------------------------------------------
@@ -32,13 +33,23 @@ Route::controller(AuthController::class)->middleware(['auth:sanctum'])->group(fu
 });
 
 
-//User Management
-Route::controller(UserController::class)->group(function () {
-    Route::post('create/users', 'createUser');
+//My profile (any logged-in user)
+Route::controller(ProfileController::class)->middleware(['auth:sanctum'])->group(function () {
+    Route::get('profile', 'getProfile');
+    Route::post('update/profile', 'updateProfile');
+    Route::post('profile/password', 'changePassword');
+});
+
+//User Management: reading needs a login; changes are for the Principal only
+Route::controller(UserController::class)->middleware(['auth:sanctum'])->group(function () {
     Route::get('users', 'getUsers');
     Route::get('users/{id}', 'getUserById');
+});
+Route::controller(UserController::class)->middleware(['auth:sanctum', 'principal'])->group(function () {
+    Route::post('create/users', 'createUser');
     Route::post('updat/users/{id}', 'updateUser');
     Route::post('users/{id}/archive', 'archiveUser');
+    Route::post('users/{id}/reset-password', 'resetPassword');
 });
 //TEST
 
@@ -90,8 +101,8 @@ Route::middleware(['auth:sanctum'])->group(function () {
 Route::get('download/{fileId}', [FileRepositoryController::class, 'downloadFile'])->name('files.download');
 Route::get('preview/files/{fileId}', [FileRepositoryController::class, 'viewFile'])->name('files.preview');
 
-//Principal
-Route::middleware(['auth:sanctum'])->group(function () {
+//Principal only
+Route::middleware(['auth:sanctum', 'principal'])->group(function () {
     Route::get('all-repositories', [PrincipalController::class, 'viewAllRepositories']);
     Route::get('pending-users', [PrincipalController::class, 'getPendingUsers']);
     Route::post('approve-user/{id}', [PrincipalController::class, 'approveUser']);

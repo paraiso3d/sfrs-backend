@@ -69,6 +69,32 @@ class ActivityLog extends Model
     }
 
     /**
+     * Write one log entry about a user account (profile, password, admin changes).
+     * The account's owner sees it in their activity; never throws.
+     */
+    public static function recordUser(string $action, User $target, array $details = [], $actor = 'auth')
+    {
+        try {
+            if ($actor === 'auth') {
+                $actor = auth()->user();
+            }
+
+            return self::create([
+                'user_id' => $actor ? $actor->id : null,
+                'owner_id' => $target->id,
+                'action' => $action,
+                'item_name' => $target->full_name,
+                'description' => mb_substr(self::describe($action, $actor, $target->full_name, $details), 0, 500),
+                'details' => $details ?: null,
+                'ip_address' => optional(request())->ip(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Activity log not written (' . $action . '): ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
      * A sentence a person can read, e.g. "Ann Owner renamed a.pdf to b.pdf".
      */
     private static function describe(string $action, $actor, ?string $name, array $d): string
@@ -111,6 +137,20 @@ class ActivityLog extends Model
                 return "$who removed $email's access to $name";
             case 'leave_share':
                 return "$who left the shared $name";
+            case 'update_profile':
+                return "$who updated their profile (" . implode(', ', array_map(function ($f) {
+                    return str_replace('_', ' ', $f);
+                }, array_keys($d['changed'] ?? []))) . ')';
+            case 'change_password':
+                return "$who changed their password";
+            case 'reset_password':
+                return "$who reset the password of $name";
+            case 'create_user':
+                return "$who created the account of $name";
+            case 'update_user':
+                return "$who updated the account of $name";
+            case 'archive_user':
+                return "$who archived the account of $name";
             default:
                 return "$who: $action $name";
         }

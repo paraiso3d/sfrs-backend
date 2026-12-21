@@ -64,6 +64,8 @@ class AuthController extends Controller
                     'full_name' => $user->full_name,
                     'email' => $user->email,
                     'role' => $user->role,
+                    // true after the Principal reset the password: show the "set your new password" screen
+                    'must_change_password' => (bool) $user->must_change_password,
                 ],
             ], 200);
         } catch (\Exception $e) {
